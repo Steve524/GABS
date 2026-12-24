@@ -3,7 +3,11 @@ package mcp
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"math"
+	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -269,4 +273,177 @@ func TestPropertyStableCoreToolsList(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Property 10 (agents may keep tool names across a restart):
+// For bridge tools whose strict-safe names do not collide, cleanup followed by
+// re-registration in any order yields the same callable names, and each name
+// still resolves to the same bridge tool.
+func TestPropertyToolNamesStableAcrossRestart(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		srv := NewServer(util.NewLogger("error"))
+		defer srv.Shutdown()
+		cfg := discoveryPropertyConfig(rt)
+		names := rapid.SliceOfNDistinct(rapid.StringMatching(`[a-z]{1,8}/[a-z]{1,40}/[a-z]{1,40}`), 1, 12, rapid.ID[string]).Draw(rt, "names")
+
+		register := func(order []string) map[string]string {
+			exposed := make(map[string]string, len(order))
+			for _, name := range order {
+				exposed[name] = srv.safeMCPToolNameForGABPTool("factory", name)
+				srv.RegisterGameTool("factory", Tool{
+					Name: exposed[name],
+					Meta: map[string]interface{}{toolMetaGABPName: name},
+				}, nil, nil)
+			}
+			return exposed
+		}
+
+		before := register(names)
+		srv.CleanupGABPConnection("factory")
+		srv.CleanupGameResources("factory")
+		after := register(rapid.Permutation(names).Draw(rt, "restartOrder"))
+
+		for _, name := range names {
+			if before[name] != after[name] {
+				rt.Fatalf("%q was exposed as %q, then %q after a restart", name, before[name], after[name])
+			}
+			for _, remembered := range []string{before[name], name, legacyMCPToolName("factory", name)} {
+				tool, _, ok := srv.lookupGameToolFast(cfg, "factory", true, remembered)
+				if !ok || gabpToolNameFromTool("factory", tool) != name {
+					rt.Fatalf("remembered name %q no longer resolves to %q", remembered, name)
+				}
+			}
+		}
+	})
+}
+
+// Property 11 (Commit 5b50c5c — overflow-safe pagination):
+// For any positive limit up to MaxInt, following nextCursor visits every tool
+// exactly once and in order.
+func TestPropertyDiscoveryPaginationIsComplete(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		srv := NewServer(util.NewLogger("error"))
+		defer srv.Shutdown()
+		srv.RegisterGameManagementTools(discoveryPropertyConfig(rt), 0, 0)
+		n := rapid.IntRange(1, 30).Draw(rt, "n")
+		want := make([]string, n)
+		for i := range want {
+			want[i] = fmt.Sprintf("factory_map_tool%02d", i)
+			registerCompactDiscoveryTool(srv, "factory", fmt.Sprintf("map/tool%02d", i))
+		}
+		limit := rapid.OneOf(rapid.IntRange(1, 40), rapid.IntRange(math.MaxInt-40, math.MaxInt)).Draw(rt, "limit")
+		cursor := strconv.Itoa(rapid.IntRange(0, n-1).Draw(rt, "start"))
+		first, _ := strconv.Atoi(cursor)
+
+		var got []string
+		for cursor != "" && len(got) <= n {
+			result := compactDiscoveryCall(t, srv, "games_tool_names", map[string]interface{}{
+				"gameId": "factory", "limit": limit, "cursor": cursor,
+			})
+			for _, item := range compactDiscoveryItems(t, result, "tools") {
+				got = append(got, item["name"].(string))
+			}
+			cursor, _ = result.StructuredContent["nextCursor"].(string)
+		}
+		if !reflect.DeepEqual(got, want[first:]) {
+			rt.Fatalf("limit %d from %d returned %v, want %v", limit, first, got, want[first:])
+		}
+	})
+}
+
+// Property 12 (one batch replaces many single inspections):
+// Every batch entry equals the single-tool detail for the same name, and every
+// unknown name is reported as missing rather than dropped.
+func TestPropertyBatchDetailMatchesSingle(t *testing.T) {
+	srv := NewServerForTesting(t, util.NewLogger("error"))
+	known := map[string]bool{}
+	pool := []string{"factory_unknown_one", "factory_unknown_two"}
+	rapid.Check(t, func(rt *rapid.T) {
+		if len(known) == 0 {
+			srv.RegisterGameManagementTools(discoveryPropertyConfig(rt), 0, 0)
+			for i := 0; i < 25; i++ {
+				registerCompactDiscoveryTool(srv, "factory", fmt.Sprintf("map/tool%02d", i))
+				name := fmt.Sprintf("factory_map_tool%02d", i)
+				known[name] = true
+				pool = append(pool, name)
+			}
+		}
+		requested := rapid.SliceOfN(rapid.SampledFrom(pool), 1, 25).Draw(rt, "requested")
+		batch := compactDiscoveryCall(t, srv, "games_tool_detail", map[string]interface{}{"gameId": "factory", "tools": requested})
+		items := compactDiscoveryItems(t, batch, "tools")
+		missing, _ := batch.StructuredContent["missing"].([]interface{})
+		for _, name := range requested {
+			if !known[name] {
+				if len(missing) == 0 || missing[0] != name {
+					rt.Fatalf("%q missing from %v", name, missing)
+				}
+				missing = missing[1:]
+				continue
+			}
+			single := compactDiscoveryCall(t, srv, "games_tool_detail", map[string]interface{}{"gameId": "factory", "tool": name})
+			if len(items) == 0 || !reflect.DeepEqual(items[0], single.StructuredContent) {
+				rt.Fatalf("batch entry for %q differs from single detail: %v", name, items)
+			}
+			items = items[1:]
+		}
+		if len(items) != 0 || len(missing) != 0 {
+			rt.Fatalf("batch returned extra items %v or missing %v", items, missing)
+		}
+	})
+}
+
+// Property 13 (maxResultChars is a cap, not a filter):
+// A reply that fits is unchanged. A larger one keeps at most maxChars runes and
+// always says it was truncated.
+func TestPropertyResultCap(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		payload := map[string]interface{}{"data": rapid.String().Draw(t, "data")}
+		if rapid.Bool().Draw(t, "hasText") {
+			payload["text"] = rapid.String().Draw(t, "text")
+		}
+		full, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size := utf8.RuneCount(full)
+		maxChars := rapid.IntRange(1, size+20).Draw(t, "maxChars")
+		result := gabpCallSuccessResultWithLimit(payload, maxChars)
+
+		if size <= maxChars {
+			if !reflect.DeepEqual(result, gabpCallSuccessResult(payload)) {
+				t.Fatalf("reply of %d runes changed under cap %d: %+v", size, maxChars, result)
+			}
+			return
+		}
+		preview, _, _ := strings.Cut(result.Content[0].Text, "\n...[truncated ")
+		if result.StructuredContent["truncated"] != true || utf8.RuneCountInString(preview) != maxChars {
+			t.Fatalf("reply of %d runes was not capped at %d: %+v", size, maxChars, result)
+		}
+	})
+}
+
+// Property 14 (Commit 346d2b6 — tool timeout handling):
+// The proxy never gives up before the caller's timeout or the tool's own.
+func TestPropertyToolCallTimeoutNeverShortened(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		outer := rapid.IntRange(1, 3600).Draw(t, "outer")
+		inner := rapid.IntRange(1, 3600).Draw(t, "inner")
+		for key, want := range map[string]time.Duration{
+			"timeout":   time.Duration(inner) * time.Second,
+			"timeoutMs": time.Duration(inner) * time.Millisecond,
+		} {
+			got, invalid := deriveMirroredToolCallTimeout(map[string]interface{}{key: inner}, time.Duration(outer)*time.Second)
+			if invalid != nil || got < want || got < time.Duration(outer)*time.Second {
+				t.Fatalf("%s=%d with outer %ds gave %v (%+v)", key, inner, outer, got, invalid)
+			}
+		}
+	})
+}
+
+func discoveryPropertyConfig(t *rapid.T) *config.GamesConfig {
+	cfg := &config.GamesConfig{}
+	if err := cfg.AddGame(config.GameConfig{ID: "factory", Name: "Factory", LaunchMode: "DirectPath", Target: "/opt/example/GameName.exe"}); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }

@@ -7,19 +7,18 @@ description: Use when working with the GABS MCP server to inspect configured gam
 
 Use GABS as the stable control surface for a local game-development loop. GABS starts configured games, connects to GABP-compatible bridges, mirrors bridge tools into MCP, and keeps game-specific discovery/calls on the stable core path through `games_tool_names` and `games_call_tool`.
 
+## Cheat Sheet
+
+1. **Look.** `games_status` with the `gameId`. Get IDs from `games_list`.
+2. **Reuse the running game.** If it is running but not connected, use `games_connect`. Use `games_start` when it is stopped. Restart only when something requires it, such as a rebuilt bridge: waiting for the game is usually the slowest step.
+3. **Find tools.** `games_tool_names {"gameId": "factory", "brief": true, "query": "save|load"}`. `query` matches the start of words in tool names, not descriptions. Results come 50 at a time; continue with `nextCursor`.
+4. **Inspect in one batch.** `games_tool_detail {"gameId": "factory", "tools": ["factory_save", "factory_load"]}` takes up to 25 names. Fetch every tool you expect to use, and note any compact, summary, filter, limit, or paging parameters.
+5. **Ask for small replies.** Call through `games_call_tool` with those parameters set from the first call; every reply may be re-sent with each later request. Widen only when the reply lacks something you need.
+6. **Keep what you learned.** Tool names and schemas still work after a stop, start, or reconnect, so call them directly. Discover again only when a call reports a missing tool or rejects its arguments, or when the bridge itself changed. If you can save notes between sessions, save the tool names and small-reply parameters you use, then start the next session at step 5 once the game is connected.
+
 ## The Edit Contract
 
 Edit GABS config only when **(a)** the failure's `causeClass` is `config`, **(b)** you are setting up a game that has never launched successfully, or **(c)** the user explicitly asked for a config change. A failure with class `environment`, `game`, or `state` on a context with a positive track record is never a config problem: follow the result's `nextActions`, retry within reason, then report to the user. Treat a result's "this context has started N×" line as authoritative history — do not second-guess a proven config because of one bad run.
-
-## Default Workflow
-
-1. Check configured games with `games_list`.
-2. Inspect current state with `games_status`; pass `gameId` when you know it.
-3. Start a stopped game with `games_start`, or attach to an already running game with `games_connect`.
-4. Discover connected bridge tools with `games_tool_names` using `brief: true`.
-5. Inspect one candidate with `games_tool_detail`.
-6. Call the tool through `games_call_tool` unless a direct mirrored MCP tool is clearly available and already discovered.
-7. After start, connect, stop, reconnect, or an error, call `games_status` or `games_tool_names` again instead of relying on cached tool lists.
 
 ## Profiles and Launch Inputs
 
@@ -56,27 +55,11 @@ Edit GABS config only when **(a)** the failure's `causeClass` is `config`, **(b)
   repair <gameId>` first. If managed Steam launch still loses the environment,
   use `DirectPath` or `CustomCommand`.
 
-## Discovery
-
-- Use `games_tool_names` before attempting game-specific actions.
-- Pass `brief: true` for compact summaries.
-- Pass each entry's `name` unchanged to `games_tool_detail` or `games_call_tool`.
-  Discovery omits name aliases; inspect tool detail when those are needed.
-  Single-game results carry `gameId` at the top level; results across games
-  include it per entry. Do not infer game IDs by parsing tool names.
-- Pass `query` (supports `|` OR terms like `"save|load"`) or `prefix` when looking for likely capabilities.
-- Use `games_tool_detail` with `tool` (one tool) or `tools: [...]` (batch up to 25) to inspect schemas before supplying arguments.
-- If `games_tool_detail` returns `bridge_pending` or `bridge_not_connected`, connect with `games_connect` (or start with `games_start`) instead of retrying discovery. If a tool is missing on a connected bridge, inspect the fuzzy `candidates` or call `games_tool_names`.
-
 ## Calling Game Tools
 
-- Prefer `games_call_tool` with:
-  - `gameId` when the tool name is local or ambiguous;
-  - `tool` from `games_tool_names` or `games_tool_detail`;
-  - `arguments` matching `games_tool_detail.inputSchema`;
-  - `timeout` for long-running game actions;
-  - `maxResultChars` (e.g. `8192`) to cap oversized bridge responses cleanly;
-  - `ackAttentionId` to acknowledge an open attention item and run the call in one round-trip.
+- Pass `name` from discovery unchanged as `tool`, and `gameId` with it. Single-game results carry `gameId` once at the top level; results across games carry it per entry.
+- Pass `timeout` (seconds, default 30) for long-running actions, and `ackAttentionId` to acknowledge an open attention item and run the call in one round-trip.
+- `maxResultChars` (e.g. `8192`) is a backstop for replies you cannot shrink with the tool's own parameters. It cuts the text mid-reply and drops the structured data. The tool has already run, so do not repeat an action just to see the rest.
 - Fully qualified slash or dotted GABP names can be sent through `games_call_tool` before direct mirrored MCP tools appear.
 - If a call is blocked by attention, use `games_get_attention`, decide what to do, then acknowledge with `games_ack_attention` when appropriate.
 - While attention is open, diagnostic and lifecycle observation tools may still be callable through `games_call_tool`; use them to inspect bridge status, operations, logs, game-loaded state, or long-event idle state before acknowledging.
@@ -86,6 +69,7 @@ Edit GABS config only when **(a)** the failure's `causeClass` is `config`, **(b)
 ## Recovery
 
 - For `store_client_not_ready`, do not use `games_connect` or edit the config — no game process or runtime claim exists. On macOS `SteamManaged`, GABS has already waited for Steam's configured-app subscription/install state and a successful process-local Steamworks API initialization, not merely its process or global-user connection. Reissue the original `games_start` request unchanged after Steam settles, preserving launch-input values from the original call rather than reconstructing them from diagnostics (GABS intentionally returns input names only).
+- If `games_tool_detail` returns `bridge_pending` or `bridge_not_connected`, connect with `games_connect` (or start with `games_start`) instead of retrying discovery. If a tool is missing on a connected bridge, check the returned `candidates` first.
 - If no bridge tools are listed, call `games_status` first, then `games_connect` if the game is running.
 - If GABP disconnected, call `games_status` to inspect the last disconnect note, then `games_connect` after the bridge is ready.
 - If `games_connect` returns `game_exited`, the tracked game process already terminated; restart with `games_start`.

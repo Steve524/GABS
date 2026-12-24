@@ -243,6 +243,13 @@ Once your AI client is connected, try prompts like:
 - "Show the status of all games"
 - "Reconnect to AdventureGame and list its tools"
 
+To save your agent from relearning GABS every session, give it the
+[GABS agent skill](../skills/gabs-mcp/SKILL.md),
+which opens with a cheat sheet. It ships in the GABS repository, not in the release
+archive. Install the `gabs-mcp` folder if your client
+supports skills; otherwise paste the cheat sheet into its project or custom
+instructions.
+
 If you have more than one live GABS session, use `games_connect` in the session
 you want to continue from. It will take ownership when the previous session's
 active lease is idle. To override an actively owned game immediately, use:

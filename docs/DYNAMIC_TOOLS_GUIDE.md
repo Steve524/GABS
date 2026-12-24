@@ -313,7 +313,7 @@ async function intelligentGameManagement(request) {
 
 ### ✅ Do:
 1. **Use `games_tool_names` for discovery** before attempting game-specific actions; add `brief: true` when a one-line structured summary helps ranking
-2. **Cache discovery results** but refresh periodically or after game state changes
+2. **Reuse discovery results** across restarts and reconnects; refresh when a call reports a missing tool or the bridge changed
 3. **Use `games_tool_detail`** only for the few tools you might actually call; omit `gameId` when the tool name is already fully qualified
 4. **Handle discovery changes gracefully** - treat new game tools as opportunities
 5. **Use game-prefixed tool names** explicitly to avoid ambiguity
@@ -321,7 +321,7 @@ async function intelligentGameManagement(request) {
 
 ### ❌ Don't:
 1. **Don't assume tools exist** without checking via `games_tool_names`
-2. **Don't cache tools indefinitely** - they change as games start/stop
+2. **Don't re-list tools on a timer or after every start** - names and schemas change only when the bridge does
 3. **Don't try to use generic tool names** like `inventory.get`
 4. **Don't overwhelm users** with massive detailed tool dumps - group and filter intelligently
 5. **Don't treat duplicate starts as success signals** - if another live GABS
