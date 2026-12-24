@@ -88,6 +88,9 @@ Mirrored game tools also include their canonical GABP name in metadata as
   and qualified slash names.
 - Strict-safe names are descriptor-resolved. GABS does not guess whether an
   underscore should become a slash.
+- Tools that differ only in punctuation, such as `map/get_all` and
+  `map/get/all`, each get a stable suffix. The unsuffixed shared name returns
+  "not found" with both tools as candidates.
 
 ## Implementation Details
 

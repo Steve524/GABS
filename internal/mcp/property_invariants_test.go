@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pardeike/gabs/internal/config"
+	"github.com/pardeike/gabs/internal/gabp"
 	"github.com/pardeike/gabs/internal/util"
 	"pgregory.net/rapid"
 )
@@ -276,20 +277,23 @@ func TestPropertyStableCoreToolsList(t *testing.T) {
 }
 
 // Property 10 (agents may keep tool names across a restart):
-// For bridge tools whose strict-safe names do not collide, cleanup followed by
-// re-registration in any order yields the same callable names, and each name
-// still resolves to the same bridge tool.
+// Cleanup followed by re-registration in any order yields the same distinct
+// callable names, and every accepted name still resolves to the same bridge
+// tool. The small alphabet makes names that differ only in punctuation common.
 func TestPropertyToolNamesStableAcrossRestart(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
 		srv := NewServer(util.NewLogger("error"))
 		defer srv.Shutdown()
 		cfg := discoveryPropertyConfig(rt)
-		names := rapid.SliceOfNDistinct(rapid.StringMatching(`[a-z]{1,8}/[a-z]{1,40}/[a-z]{1,40}`), 1, 12, rapid.ID[string]).Draw(rt, "names")
+		names := rapid.SliceOfNDistinct(rapid.StringMatching(`(factory/)?[ab]([/_][ab]){0,3}([/_][a-z]{30,60})?`), 1, 12, rapid.ID[string]).Draw(rt, "names")
 
 		register := func(order []string) map[string]string {
-			exposed := make(map[string]string, len(order))
+			tools := make([]gabp.ToolDescriptor, len(order))
+			for i, name := range order {
+				tools[i].Name = name
+			}
+			exposed := srv.exposedNamesForGABPTools("factory", tools)
 			for _, name := range order {
-				exposed[name] = srv.safeMCPToolNameForGABPTool("factory", name)
 				srv.RegisterGameTool("factory", Tool{
 					Name: exposed[name],
 					Meta: map[string]interface{}{toolMetaGABPName: name},
@@ -299,15 +303,25 @@ func TestPropertyToolNamesStableAcrossRestart(t *testing.T) {
 		}
 
 		before := register(names)
+		aliases := srv.gameToolAliases
+		srv.gameToolAliases = make(map[string]gameToolAlias)
 		srv.CleanupGABPConnection("factory")
 		srv.CleanupGameResources("factory")
 		after := register(rapid.Permutation(names).Draw(rt, "restartOrder"))
 
+		if !reflect.DeepEqual(aliases, srv.gameToolAliases) {
+			rt.Fatalf("accepted names changed after a restart:\n%v\n%v", aliases, srv.gameToolAliases)
+		}
+		owners := make(map[string]string, len(names))
 		for _, name := range names {
+			if other, taken := owners[after[name]]; taken {
+				rt.Fatalf("%q and %q are both exposed as %q", name, other, after[name])
+			}
+			owners[after[name]] = name
 			if before[name] != after[name] {
 				rt.Fatalf("%q was exposed as %q, then %q after a restart", name, before[name], after[name])
 			}
-			for _, remembered := range []string{before[name], name, legacyMCPToolName("factory", name)} {
+			for _, remembered := range []string{before[name], name} {
 				tool, _, ok := srv.lookupGameToolFast(cfg, "factory", true, remembered)
 				if !ok || gabpToolNameFromTool("factory", tool) != name {
 					rt.Fatalf("remembered name %q no longer resolves to %q", remembered, name)

@@ -44,6 +44,17 @@ func uncollapsedSafeMCPToolName(gameID, gabpName string, maxLength int) string {
 	return buildSafeMCPToolName(gameID, gabpName, gabpName, maxLength)
 }
 
+// uncollapsedAliasForExposedTool returns the doubled-prefix alias for a tool, or
+// "" when there is none. A tool with a collision suffix has none, because its
+// siblings would claim the same alias.
+func uncollapsedAliasForExposedTool(gameID, gabpName, exposedName string) string {
+	uncollapsed := uncollapsedSafeMCPToolName(gameID, gabpName, 64)
+	if uncollapsed == safeMCPToolName(gameID, gabpName, 64) || exposedName == safeMCPToolNameWithCollisionSuffix(gameID, gabpName, 64) {
+		return ""
+	}
+	return uncollapsed
+}
+
 func buildSafeMCPToolName(gameID, effectiveGABP, hashGABP string, maxLength int) string {
 	base := strings.Builder{}
 	base.Grow(len(gameID) + 1 + len(effectiveGABP))
@@ -222,9 +233,7 @@ func toolNameAliases(gameID string, tool Tool) []string {
 		add(legacyMCPToolName(gameID, gabpName))
 		add(qualifiedGABPToolName(gameID, gabpName))
 		if gameID != "" {
-			if uncollapsed := uncollapsedSafeMCPToolName(gameID, gabpName, 64); uncollapsed != safeMCPToolName(gameID, gabpName, 64) {
-				add(uncollapsed)
-			}
+			add(uncollapsedAliasForExposedTool(gameID, gabpName, tool.Name))
 		}
 	}
 	addWithGamePrefixStripped(toolMetaString(tool, toolMetaQualifiedGABPName))
