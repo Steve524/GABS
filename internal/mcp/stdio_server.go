@@ -4163,7 +4163,7 @@ func (s *Server) registerGameToolAliasesLocked(gameID, gabpName, exposedName str
 		legacyMCPToolName(gameID, gabpName),
 		qualifiedGABPToolName(gameID, gabpName),
 	}
-	if uncollapsed := uncollapsedSafeMCPToolName(gameID, gabpName, 64); uncollapsed != safeMCPToolName(gameID, gabpName, 64) {
+	if uncollapsed := uncollapsedAliasForExposedTool(gameID, gabpName, exposedName); uncollapsed != "" {
 		keys = append(keys, uncollapsed)
 	}
 	for _, name := range keys {
@@ -4177,6 +4177,10 @@ func (s *Server) registerGameToolAliasesLocked(gameID, gabpName, exposedName str
 				continue
 			}
 			if existing, exists := s.gameToolAliases[name]; exists && existing.Exposed == name {
+				continue
+			}
+			// Nor another tool's own GABP name.
+			if canonical := canonicalGABPToolName(name); canonical != gabpName && canonical == s.gameToolAliases[name].GABP {
 				continue
 			}
 		}
@@ -4279,6 +4283,33 @@ func (s *Server) resolveKnownGABPToolAlias(gameID, requested string) (string, bo
 	return "", false
 }
 
+// exposedNamesForGABPTools maps each canonical GABP name to its public name.
+// It needs the bridge's whole tool list: tools that share a strict-safe name
+// all get a suffix, so a name never depends on the order the bridge lists them
+// and the shared name fails instead of calling the wrong tool.
+func (s *Server) exposedNamesForGABPTools(gameID string, tools []gabp.ToolDescriptor) map[string]string {
+	exposed := make(map[string]string, len(tools))
+	sharedBy := make(map[string]int, len(tools))
+	for _, tool := range tools {
+		gabpName := canonicalGABPToolName(tool.Name)
+		if _, seen := exposed[gabpName]; seen || gabpName == "" {
+			continue
+		}
+		exposed[gabpName] = safeMCPToolName(gameID, gabpName, 64)
+		sharedBy[exposed[gabpName]]++
+	}
+	for gabpName, name := range exposed {
+		if sharedBy[name] > 1 {
+			exposed[gabpName] = safeMCPToolNameWithCollisionSuffix(gameID, gabpName, 64)
+		} else {
+			exposed[gabpName] = s.safeMCPToolNameForGABPTool(gameID, gabpName)
+		}
+	}
+	return exposed
+}
+
+// safeMCPToolNameForGABPTool avoids names already held by another tool, such as
+// one from a different game.
 func (s *Server) safeMCPToolNameForGABPTool(gameID, gabpName string) string {
 	candidate := safeMCPToolName(gameID, gabpName, 64)
 
@@ -4293,7 +4324,8 @@ func (s *Server) safeMCPToolNameForGABPTool(gameID, gabpName string) string {
 	if toolExists && gabpToolNameFromTool(gameID, handler.Tool) == gabpName {
 		return candidate
 	}
-	if aliasExists && alias.GameID == gameID && alias.GABP == gabpName {
+	// A legacy alias of a sibling tool does not hold the name.
+	if !toolExists && alias.GameID == gameID && (alias.GABP == gabpName || alias.Exposed != candidate) {
 		return candidate
 	}
 
@@ -4301,15 +4333,11 @@ func (s *Server) safeMCPToolNameForGABPTool(gameID, gabpName string) string {
 }
 
 func (s *Server) cacheGABPToolAliases(gameID string, tools []gabp.ToolDescriptor) {
-	for _, tool := range tools {
-		gabpName := canonicalGABPToolName(tool.Name)
-		if gabpName == "" {
-			continue
-		}
-		exposedName := s.safeMCPToolNameForGABPTool(gameID, gabpName)
-		s.mu.Lock()
+	exposedNames := s.exposedNamesForGABPTools(gameID, tools)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for gabpName, exposedName := range exposedNames {
 		s.registerGameToolAliasesLocked(gameID, gabpName, exposedName)
-		s.mu.Unlock()
 	}
 }
 
@@ -5723,13 +5751,14 @@ func (s *Server) syncGABPToolsWithTimeout(client *gabp.Client, gameID string, ti
 	}
 
 	// Register each GABP tool as an MCP tool with game-specific naming
+	exposedNames := s.exposedNamesForGABPTools(gameID, gabpTools)
 	for _, tool := range gabpTools {
 		rawGABPToolName := strings.TrimSpace(tool.Name)
 		gabpToolName := canonicalGABPToolName(rawGABPToolName)
 		if gabpToolName == "" {
 			continue
 		}
-		exposedToolName := s.safeMCPToolNameForGABPTool(gameID, gabpToolName)
+		exposedToolName := exposedNames[gabpToolName]
 		legacyToolName := legacyMCPToolName(gameID, gabpToolName)
 		qualifiedToolName := qualifiedGABPToolName(gameID, gabpToolName)
 
