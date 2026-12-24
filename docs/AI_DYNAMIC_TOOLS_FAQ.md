@@ -136,7 +136,7 @@ The test suite covers the important discovery behaviors:
 
 ### AI Discovery Patterns That Work:
 1. **Discovery-First**: Always check `games_tool_names` before attempting game actions
-2. **Caching with Refresh**: Cache tools but refresh after game state changes
+2. **Caching with Refresh**: Reuse known tools; refresh when a call reports a missing tool or the bridge changed
 3. **Intent-Based Filtering**: Filter large tool sets by user intent
 4. **Lazy Loading**: Only load tools for games the user is actually using
 
@@ -252,7 +252,7 @@ AI agents working with GABS will naturally develop patterns like:
 1. **Start with basics**: Use core `games_*` tools to manage games
 2. **Discover capabilities**: Use `games_tool_names`, then `games_tool_detail` for the few tools you want to inspect; fully qualified tool names let you omit `gameId` in the detail and call steps
 3. **Use clear names**: Always use game-prefixed tool names for clarity
-4. **Cache intelligently**: Refresh tool knowledge after game state changes
+4. **Cache intelligently**: Refresh tool knowledge when the bridge changes, not after every start
 
 This is often a better experience than a huge static tool set because the AI
 can grow capabilities as games actually connect.
